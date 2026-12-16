@@ -8,3 +8,4 @@ cdk.out
 mothership
 __pycache__
 approver-service/approval-service
+automated-approver-service
