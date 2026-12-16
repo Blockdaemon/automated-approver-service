@@ -1,4 +1,5 @@
 config.local.yaml
+config.local.hsm.yaml
 .venv
 cdk.out
 .pytest_cache
@@ -7,3 +8,4 @@ cdk.out
 mothership
 __pycache__
 approver-service/approval-service
+automated-approver-service

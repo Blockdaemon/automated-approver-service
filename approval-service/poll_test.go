@@ -58,11 +58,11 @@ func testServer(t *testing.T, api *fakeApprovalAPI) *Server {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	return &Server{
-		logger:     zerolog.Nop(),
-		privateKey: key,
-		cwp:        api,
-		seen:       map[string]struct{}{},
-		cancelled:  map[string]struct{}{},
+		logger:    zerolog.Nop(),
+		signer:    softwareSigner{key: key},
+		cwp:       api,
+		seen:      map[string]struct{}{},
+		cancelled: map[string]struct{}{},
 	}
 }
 
@@ -85,7 +85,7 @@ func TestProcessEntry_ApprovesMakeTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "op-1", api.approvedOp)
 	require.Empty(t, api.rejectedOp)
-	require.NoError(t, verifySignature(intent, getPublicKey(s.privateKey), api.approvedSig))
+	require.NoError(t, verifySignature(intent, s.signer.PublicKey(), api.approvedSig))
 }
 
 func TestProcessEntry_ApprovesCallAndDeployContract(t *testing.T) {
@@ -103,7 +103,7 @@ func TestProcessEntry_ApprovesCallAndDeployContract(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "op-contract", api.approvedOp)
 			require.Empty(t, api.rejectedOp)
-			require.NoError(t, verifySignature(intent, getPublicKey(s.privateKey), api.approvedSig))
+			require.NoError(t, verifySignature(intent, s.signer.PublicKey(), api.approvedSig))
 		})
 	}
 }
@@ -120,7 +120,7 @@ func TestProcessEntry_ApprovesTransfer(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "op-xfer", api.approvedOp)
-	require.NoError(t, verifySignature(intent, getPublicKey(s.privateKey), api.approvedSig))
+	require.NoError(t, verifySignature(intent, s.signer.PublicKey(), api.approvedSig))
 }
 
 func TestProcessEntry_SkipsUnsupportedType(t *testing.T) {
@@ -200,7 +200,7 @@ func TestProcessEntry_ConfirmerOnlyApprovesSelf(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "op-self", api.approvedOp)
-	require.NoError(t, verifySignature(intent, getPublicKey(s.privateKey), api.approvedSig))
+	require.NoError(t, verifySignature(intent, s.signer.PublicKey(), api.approvedSig))
 }
 
 func TestProcessEntry_ConfirmerOnlyCaseInsensitive(t *testing.T) {

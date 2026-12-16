@@ -71,7 +71,7 @@ func (c ServerConfig) validate() error {
 	default:
 		return fmt.Errorf("log_level must be debug, info, warn, or error")
 	}
-	return nil
+	return c.PKCS11.validate()
 }
 
 func run() error {
@@ -97,6 +97,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer server.Close()
 
 	if *once {
 		return server.syncPending(context.Background())

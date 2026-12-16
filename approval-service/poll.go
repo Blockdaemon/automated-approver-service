@@ -130,7 +130,7 @@ func (s *Server) processEntry(ctx context.Context, entry approvalListEntry) erro
 		s.logIntent(entry, intentBytes)
 	}
 
-	signature, err := signIntent(s.privateKey, intentBytes)
+	signature, err := s.signer.Sign(intentBytes)
 	if err != nil {
 		return fmt.Errorf("sign intent: %w", err)
 	}
