@@ -164,10 +164,12 @@ func newServer(cfg ServerConfig) (*Server, error) {
 
 	var selfUserID string
 	if cfg.ConfirmerOnly {
-		resolved, err := resolveUserFromIV(cfg.CWPBaseURL, cfg.APIKey)
+		resolveCtx, resolveCancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
+		resolved, err := cwpCli.Me(resolveCtx)
+		resolveCancel()
 		if err != nil {
 			_ = signer.Close()
-			return nil, fmt.Errorf("confirmer_only requires IV GET /api/users/info: %w", err)
+			return nil, fmt.Errorf("confirmer_only requires CWP GET /users/me: %w", err)
 		}
 		selfUserID = strings.ToLower(resolved)
 		lgr.Info().
@@ -230,7 +232,7 @@ type ServerConfig struct {
 
 	// ConfirmerOnly skips list entries whose InitiatorID does not match
 	// this bot user. The bot email is resolved at startup from the API
-	// key via IV GET /api/users/info.
+	// key via CWP GET /users/me. The ID field is the user email.
 	ConfirmerOnly bool `yaml:"confirmer_only"`
 
 	// LogLevel controls zerolog severity (debug, info, warn, error).

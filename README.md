@@ -57,7 +57,7 @@ pkcs11:
 
 ### Confirmer-only mode
 
-When `confirmer_only` is true, the service only confirms or approves list entries whose `InitiatorID` matches the bot user email (case-insensitive). Other entries are silently skipped - not rejected - so another approver or human can still act on them.
+When `confirmer_only` is true, the service only confirms or approves list entries whose `InitiatorID` matches the bot user email (case-insensitive). The email is the `ID` from `GET /users/me` on `cwp_base_url` (`/api/cwp/users/me` on Institutional Vault). Other entries are silently skipped - not rejected - so another approver or human can still act on them.
 
 This is useful when the bot is the **initiator** and the policy requires the initiator to confirm their own operation before other approvers are asked.
 

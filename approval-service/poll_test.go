@@ -35,6 +35,10 @@ func (f *fakeApprovalAPI) Approve(_ context.Context, operationID string, signatu
 	return nil
 }
 
+func (f *fakeApprovalAPI) Me(context.Context) (string, error) {
+	return "", errors.New("me not configured")
+}
+
 func (f *fakeApprovalAPI) Reject(_ context.Context, operationID string) error {
 	f.rejectedOp = operationID
 	return nil
@@ -241,6 +245,16 @@ func TestCWPClient_ListNullBody(t *testing.T) {
 	entries, err := c.List(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+func TestCWPClient_Me(t *testing.T) {
+	srv := newCWPTestServer(t, http.MethodGet, "/users/me", http.StatusOK, []byte(`{"ID":"bot@example.com","Name":"Bot","Active":true}`), func(r *http.Request, _ []byte) {
+		require.Equal(t, "Bearer cwp_testkey", r.Header.Get("Authorization"))
+	})
+	c := newCWPClient(srv.URL, "cwp_testkey")
+	id, err := c.Me(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bot@example.com", id)
 }
 
 func TestCWPClient_RejectOmitsUserID(t *testing.T) {
