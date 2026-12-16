@@ -50,14 +50,6 @@ func TestNewServer_RequiresAPIKey(t *testing.T) {
 	require.ErrorContains(t, err, "api_key is required")
 }
 
-func TestNewServer_RejectsInvalidPollInterval(t *testing.T) {
-	cfg := validServerConfig(t)
-	cfg.PollInterval = "not-a-duration"
-
-	_, err := newServer(cfg)
-	require.ErrorContains(t, err, "invalid poll_interval")
-}
-
 func TestNewServer_EnvOverridesConfig(t *testing.T) {
 	cfg := validServerConfig(t)
 	cfg.CWPBaseURL = ""
@@ -75,10 +67,9 @@ func TestNewServer_EnvOverridesConfig(t *testing.T) {
 	require.Equal(t, "cwp_from_env", srv.cfg.APIKey)
 }
 
-func TestNewServer_ConfirmerOnlyFailsWithoutIV(t *testing.T) {
+func TestNewServer_ConfirmerOnlyFailsWithoutUsersMe(t *testing.T) {
 	cfg := validServerConfig(t)
 	cfg.ConfirmerOnly = true
-	// No IV server running, so lookup will fail.
 	cfg.CWPBaseURL = "http://127.0.0.1:1/api/cwp"
 
 	_, err := newServer(cfg)
@@ -136,7 +127,6 @@ func TestLoadConfig_AppliesDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 9294, cfg.Port)
 	require.Equal(t, SecretsManagerLocal, cfg.SecretManager)
-	require.Equal(t, "10s", cfg.PollInterval)
 	require.Equal(t, "debug", cfg.LogLevel)
 	require.False(t, cfg.ConfirmerOnly)
 	require.Equal(t, defaultAPIKeySecretName, cfg.APIKeySecretName)
@@ -237,4 +227,9 @@ func TestHTTPPublicKeyAndHealth(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = httptest.NewRecorder()
+	srv.echo.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/pprof/heap", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotEmpty(t, rec.Body.Bytes())
 }

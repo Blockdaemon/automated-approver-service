@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -21,7 +22,7 @@ const operationTypeTransfer = "transfer"
 const operationTypeCallContract = "call smart contract"
 const operationTypeDeployContract = "deploy smart contract"
 
-// Server polls CWP for pending approvals and signs make-transaction intents.
+// Server subscribes to CWP approval events and signs make-transaction intents.
 // GET /public-key remains for registering the ECDSA P-256 key on the bot user.
 //
 // This is a reference implementation for testing. Extend checkMakeTransactionIntent
@@ -34,11 +35,13 @@ type Server struct {
 
 	signer        intentSigner
 	cwp           approvalAPI
-	pollInterval  time.Duration
-	pollCancel    context.CancelFunc
 	checkHook     func(MakeTransactionIntent, GenericIntent) error
 	confirmerOnly bool
 	selfUserID    string
+
+	mu        sync.Mutex
+	seen      map[string]struct{}
+	cancelled map[string]struct{}
 }
 
 func newServer(cfg ServerConfig) (*Server, error) {
@@ -147,17 +150,9 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		Str("signature_verification_key", base64.StdEncoding.EncodeToString(signer.PublicKey())).
 		Msg("loaded signing key")
 
-	pollInterval := 10 * time.Second
-	if cfg.PollInterval != "" {
-		pollInterval, err = time.ParseDuration(cfg.PollInterval)
-		if err != nil {
-			_ = signer.Close()
-			return nil, fmt.Errorf("invalid poll_interval: %w", err)
-		}
-		if pollInterval <= 0 {
-			_ = signer.Close()
-			return nil, fmt.Errorf("poll_interval must be greater than zero")
-		}
+	if _, err := eventsWebSocketURL(cfg.CWPBaseURL); err != nil {
+		_ = signer.Close()
+		return nil, err
 	}
 
 	cwpCli := newCWPClient(cfg.CWPBaseURL, cfg.APIKey)
@@ -183,13 +178,16 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		logger:        lgr,
 		signer:        signer,
 		cwp:           cwpCli,
-		pollInterval:  pollInterval,
 		confirmerOnly: cfg.ConfirmerOnly,
 		selfUserID:    selfUserID,
+		seen:          map[string]struct{}{},
+		cancelled:     map[string]struct{}{},
 	}
 
 	echoInstance.GET("/public-key", server.GetPublicKey)
 	echoInstance.GET("/health", server.Health)
+	// pprof registers on DefaultServeMux via the blank import in main.go.
+	echoInstance.GET("/debug/pprof/*", echo.WrapHandler(http.DefaultServeMux))
 
 	return &server, nil
 }
@@ -226,9 +224,6 @@ type ServerConfig struct {
 
 	// PKCS11 uses a token key instead of private_key. See PKCS11Config.
 	PKCS11 PKCS11Config `yaml:"pkcs11"`
-
-	// PollInterval is a Go duration (default 10s).
-	PollInterval string `yaml:"poll_interval"`
 
 	// ConfirmerOnly skips list entries whose InitiatorID does not match
 	// this bot user. The bot email is resolved at startup from the API
@@ -277,9 +272,9 @@ func setup(
 }
 
 func (s *Server) Serve() error {
-	pollCtx, cancel := context.WithCancel(context.Background())
-	s.pollCancel = cancel
-	go s.pollLoop(pollCtx)
+	watchCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.watchLoop(watchCtx)
 
 	err := echo.StartConfig{
 		Address:    fmt.Sprintf(":%d", s.cfg.Port),
