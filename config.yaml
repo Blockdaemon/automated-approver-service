@@ -14,3 +14,11 @@ api_key: ""
 poll_interval: 10s
 confirmer_only: false
 log_level: debug
+# PKCS#11 token key. When library is set, private_key is not read.
+# The published binary is built without this. Local build:
+#   CGO_ENABLED=1 go build -tags pkcs11 -o automated-approver-service ./approval-service
+# pkcs11:
+#   library: /usr/lib/softhsm/libsofthsm2.so
+#   token_label: approver
+#   pin_file: /run/secrets/pkcs11/pin
+#   key_label: approver-p256

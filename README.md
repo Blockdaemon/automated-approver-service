@@ -21,7 +21,7 @@ Copy `[config.yaml](config.yaml)` and fill in `cwp_base_url`, `api_key`, and `pr
 | --- | --- | --- |
 | `cwp_base_url` | `CWP_BASE_URL` | CWP root, including `/api/cwp` on Institutional Vault |
 | `api_key` | `CWP_API_KEY` | `cwp_` key. Used when `secret_manager` is `local` |
-| `private_key` | `CWP_PRIVATE_KEY` | Base64 ASN.1 DER signing key. Used when `secret_manager` is `local` |
+| `private_key` | `CWP_PRIVATE_KEY` | Base64 ASN.1 DER signing key. Used when `secret_manager` is `local` and `pkcs11.library` is unset |
 | `api_key_secret_name` | `CWP_API_KEY_SECRET_NAME` | Cloud secret name for the `cwp_` key. Default `approver-service-cwp-api-key` |
 | `private_key_secret_name` | `CWP_PRIVATE_KEY_SECRET_NAME` | Cloud secret name for the signing key. Default `approver-service-tls-private-key` |
 | `poll_interval` | | Go duration, default `10s` |
@@ -30,13 +30,34 @@ Copy `[config.yaml](config.yaml)` and fill in `cwp_base_url`, `api_key`, and `pr
 | `key_vault_url` | `AZURE_KEY_VAULT_URI` | Vault URI when `secret_manager` is `keyvault`, for example `https://example.vault.azure.net/` |
 | `confirmer_only` | `CWP_CONFIRMER_ONLY` | When true, only confirm/approve entries initiated by self (default false) |
 | `log_level` | `CWP_LOG_LEVEL` | `debug` (default), `info`, `warn`, `error`. Debug enables console output with intent dumps; info+ uses JSON logs |
+| `pkcs11` | | P-256 key on a PKCS#11 token. See below. Needs a binary built with `-tags pkcs11` |
 
 
 The signature verification key is the uncompressed P-256 public key derived from `private_key`. It is not a secret.
 
+### PKCS#11
+
+Set `pkcs11.library` to sign with a P-256 key that stays on a PKCS#11 token. `private_key` is not read. The `cwp_` API key still comes from `api_key` or the secret manager. SoftHSM is a library the process loads. It is not a daemon. Set `SOFTHSM2_CONF` to the token directory config before starting.
+
+Published binaries and the container image are built without PKCS#11. Build it locally:
+
+```bash
+CGO_ENABLED=1 go build -tags pkcs11 -o automated-approver-service ./approval-service
+```
+
+```yaml
+pkcs11:
+  library: /usr/lib/softhsm/libsofthsm2.so
+  token_label: approver
+  pin_file: /run/secrets/pkcs11/pin
+  key_label: approver-p256
+```
+
+`token_label` selects the token. Without it, `slot` is the slot id and defaults to 0. `pin` may be set instead of `pin_file`. `key_id` is the hex CKA_ID and may be set instead of `key_label`. The token key is ECDSA P-256. `GET /public-key` returns the same 65-byte uncompressed key to register on the bot user. CI covers this with SoftHSM2.
+
 ### Confirmer-only mode
 
-When `confirmer_only` is true, the service only confirms or approves list entries whose `InitiatorID` matches the bot user email (case-insensitive). Other entries are silently skipped - not rejected - so another approver or human can still act on them.
+When `confirmer_only` is true, the service only confirms or approves list entries whose `InitiatorID` matches the bot user email (case-insensitive). The email is the `ID` from `GET /users/me` on `cwp_base_url` (`/api/cwp/users/me` on Institutional Vault). Other entries are silently skipped - not rejected - so another approver or human can still act on them.
 
 This is useful when the bot is the **initiator** and the policy requires the initiator to confirm their own operation before other approvers are asked.
 

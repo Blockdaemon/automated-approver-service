@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -12,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	"github.com/rs/zerolog"
 )
 
@@ -33,7 +32,7 @@ type Server struct {
 
 	cfg ServerConfig
 
-	privateKey    *ecdsa.PrivateKey
+	signer        intentSigner
 	cwp           approvalAPI
 	pollInterval  time.Duration
 	pollCancel    context.CancelFunc
@@ -44,7 +43,6 @@ type Server struct {
 
 func newServer(cfg ServerConfig) (*Server, error) {
 	echoInstance := echo.New()
-	echoInstance.HideBanner = true
 
 	level := parseLogLevel(cfg.LogLevel)
 	var lgr zerolog.Logger
@@ -104,9 +102,11 @@ func newServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	if cfg.SecretManager != SecretsManagerLocal {
-		cfg.PrivateKey, err = secretManager.GetSecret(cfg.PrivateKeySecretName)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get signing private key %s: %s", cfg.PrivateKeySecretName, err)
+		if !cfg.PKCS11.enabled() {
+			cfg.PrivateKey, err = secretManager.GetSecret(cfg.PrivateKeySecretName)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get signing private key %s: %s", cfg.PrivateKeySecretName, err)
+			}
 		}
 
 		cfg.APIKey, err = secretManager.GetSecret(cfg.APIKeySecretName)
@@ -131,19 +131,6 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		cfg.LogLevel = v
 	}
 
-	privateKeyDer, err := cfg.PrivateKeyDecoded()
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode pk: %s", err)
-	}
-	privateKey, err := x509.ParseECPrivateKey(privateKeyDer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse pk: %s", err)
-	}
-
-	lgr.Debug().
-		Str("signature_verification_key", base64.StdEncoding.EncodeToString(getPublicKey(privateKey))).
-		Msg("loaded signing key")
-
 	if strings.TrimSpace(cfg.CWPBaseURL) == "" {
 		return nil, fmt.Errorf("cwp_base_url is required")
 	}
@@ -151,13 +138,24 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("api_key is required (CWP_API_KEY, config api_key, or secret %s)", cfg.APIKeySecretName)
 	}
 
+	signer, err := openSigner(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	lgr.Debug().
+		Str("signature_verification_key", base64.StdEncoding.EncodeToString(signer.PublicKey())).
+		Msg("loaded signing key")
+
 	pollInterval := 10 * time.Second
 	if cfg.PollInterval != "" {
 		pollInterval, err = time.ParseDuration(cfg.PollInterval)
 		if err != nil {
+			_ = signer.Close()
 			return nil, fmt.Errorf("invalid poll_interval: %w", err)
 		}
 		if pollInterval <= 0 {
+			_ = signer.Close()
 			return nil, fmt.Errorf("poll_interval must be greater than zero")
 		}
 	}
@@ -166,9 +164,12 @@ func newServer(cfg ServerConfig) (*Server, error) {
 
 	var selfUserID string
 	if cfg.ConfirmerOnly {
-		resolved, err := resolveUserFromIV(cfg.CWPBaseURL, cfg.APIKey)
+		resolveCtx, resolveCancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
+		resolved, err := cwpCli.Me(resolveCtx)
+		resolveCancel()
 		if err != nil {
-			return nil, fmt.Errorf("confirmer_only requires IV GET /api/users/info: %w", err)
+			_ = signer.Close()
+			return nil, fmt.Errorf("confirmer_only requires CWP GET /users/me: %w", err)
 		}
 		selfUserID = strings.ToLower(resolved)
 		lgr.Info().
@@ -180,7 +181,7 @@ func newServer(cfg ServerConfig) (*Server, error) {
 		cfg:           cfg,
 		echo:          echoInstance,
 		logger:        lgr,
-		privateKey:    privateKey,
+		signer:        signer,
 		cwp:           cwpCli,
 		pollInterval:  pollInterval,
 		confirmerOnly: cfg.ConfirmerOnly,
@@ -223,12 +224,15 @@ type ServerConfig struct {
 	// CWP_PRIVATE_KEY_SECRET_NAME overrides it.
 	PrivateKeySecretName string `yaml:"private_key_secret_name"`
 
+	// PKCS11 uses a token key instead of private_key. See PKCS11Config.
+	PKCS11 PKCS11Config `yaml:"pkcs11"`
+
 	// PollInterval is a Go duration (default 10s).
 	PollInterval string `yaml:"poll_interval"`
 
 	// ConfirmerOnly skips list entries whose InitiatorID does not match
 	// this bot user. The bot email is resolved at startup from the API
-	// key via IV GET /api/users/info.
+	// key via CWP GET /users/me. The ID field is the user email.
 	ConfirmerOnly bool `yaml:"confirmer_only"`
 
 	// LogLevel controls zerolog severity (debug, info, warn, error).
@@ -249,7 +253,7 @@ func setup(
 	echoInstance.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
 		LogURI:    true,
 		LogStatus: true,
-		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
+		LogValuesFunc: func(c *echo.Context, v middleware.RequestLoggerValues) error {
 			// Only log request details if there's an error
 			if v.Error != nil {
 				l.Err(v.Error).
@@ -277,7 +281,10 @@ func (s *Server) Serve() error {
 	s.pollCancel = cancel
 	go s.pollLoop(pollCtx)
 
-	err := s.echo.Start(fmt.Sprintf(":%d", s.cfg.Port))
+	err := echo.StartConfig{
+		Address:    fmt.Sprintf(":%d", s.cfg.Port),
+		HideBanner: true,
+	}.Start(context.Background(), s.echo)
 	cancel()
 	return err
 }
@@ -286,13 +293,20 @@ type GetPublicKey struct {
 	PublicKey []byte `json:"public_key"`
 }
 
-func (s *Server) GetPublicKey(c echo.Context) error {
+func (s *Server) Close() error {
+	if s == nil || s.signer == nil {
+		return nil
+	}
+	return s.signer.Close()
+}
+
+func (s *Server) GetPublicKey(c *echo.Context) error {
 	return c.JSON(http.StatusOK, &GetPublicKey{
-		PublicKey: getPublicKey(s.privateKey),
+		PublicKey: s.signer.PublicKey(),
 	})
 }
 
-func (s *Server) Health(c echo.Context) error {
+func (s *Server) Health(c *echo.Context) error {
 	return c.NoContent(http.StatusOK)
 }
 

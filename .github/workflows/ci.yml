@@ -18,10 +18,16 @@ jobs:
           cache: true
 
       - name: Test
-        run: GOWORK=off go test ./approval-service/ -count=1
+        run: CGO_ENABLED=0 GOWORK=off go test ./approval-service/ -count=1
+
+      - name: Install SoftHSM
+        run: sudo apt-get update && sudo apt-get install -y softhsm2
+
+      - name: Test PKCS#11 with SoftHSM
+        run: CGO_ENABLED=1 SOFTHSM_TEST=1 GOWORK=off go test -tags pkcs11 ./approval-service/ -count=1
 
       - name: Build
-        run: GOWORK=off go build -o /tmp/automated-approver-service ./approval-service
+        run: CGO_ENABLED=0 GOWORK=off go build -o /tmp/automated-approver-service ./approval-service
 
       - name: Vet
-        run: GOWORK=off go vet ./...
+        run: CGO_ENABLED=1 GOWORK=off go vet -tags pkcs11 ./...

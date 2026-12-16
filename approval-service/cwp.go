@@ -38,6 +38,7 @@ type approvalAPI interface {
 	List(ctx context.Context) ([]approvalListEntry, error)
 	Approve(ctx context.Context, operationID string, signature []byte) error
 	Reject(ctx context.Context, operationID string) error
+	Me(ctx context.Context) (string, error)
 }
 
 type cwpClient struct {
@@ -147,34 +148,19 @@ func truncate(b []byte, n int) string {
 	return s[:n] + "..."
 }
 
-// resolveUserFromIV calls IV GET /api/users/info to resolve the API-key
-// owner email. cwpBaseURL is the CWP root (e.g. https://vault.example.com/api/cwp);
-// the function strips the /api/cwp suffix to reach the wallet API.
-func resolveUserFromIV(cwpBaseURL, apiKey string) (string, error) {
-	origin := cwpBaseURL
-	for _, suffix := range []string{"/api/cwp", "/api/cwp/"} {
-		if trimmed := strings.TrimSuffix(origin, suffix); trimmed != origin {
-			origin = trimmed
-			break
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/users/info", nil)
+// Me calls CWP GET /users/me and returns the authenticated user's ID.
+// On Institutional Vault that route is /api/cwp/users/me when cwp_base_url
+// includes /api/cwp. The ID field is the user email.
+func (c *cwpClient) Me(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/users/me", nil)
 	if err != nil {
 		return "", err
 	}
-	token := apiKey
-	if !strings.HasPrefix(strings.ToLower(token), "bearer ") {
-		token = "Bearer " + token
-	}
-	req.Header.Set("Authorization", token)
+	c.setAuth(req)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("GET /api/users/info: %w", err)
+		return "", fmt.Errorf("GET /users/me: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -183,17 +169,17 @@ func resolveUserFromIV(cwpBaseURL, apiKey string) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GET /api/users/info: status %d: %s", resp.StatusCode, truncate(body, 256))
+		return "", fmt.Errorf("GET /users/me: status %d: %s", resp.StatusCode, truncate(body, 256))
 	}
 
-	var info struct {
-		Email *string `json:"Email"`
+	var user struct {
+		ID string `json:"ID"`
 	}
-	if err := json.Unmarshal(body, &info); err != nil {
-		return "", fmt.Errorf("GET /api/users/info: decode: %w", err)
+	if err := json.Unmarshal(body, &user); err != nil {
+		return "", fmt.Errorf("GET /users/me: decode: %w", err)
 	}
-	if info.Email == nil || *info.Email == "" {
-		return "", fmt.Errorf("GET /api/users/info: response missing Email field")
+	if strings.TrimSpace(user.ID) == "" {
+		return "", fmt.Errorf("GET /users/me: response missing ID")
 	}
-	return *info.Email, nil
+	return user.ID, nil
 }

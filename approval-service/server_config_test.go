@@ -83,23 +83,22 @@ func TestNewServer_ConfirmerOnlyFailsWithoutIV(t *testing.T) {
 
 	_, err := newServer(cfg)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "confirmer_only requires IV GET /api/users/info")
+	require.Contains(t, err.Error(), "confirmer_only requires CWP GET /users/me")
 }
 
 func TestNewServer_ConfirmerOnlyEnvOverride(t *testing.T) {
-	// Stand up a fake IV for env-triggered confirmer_only.
-	iv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/users/info" {
+	cwp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/me" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"Name":"Bot","Email":"envbot@example.com","Status":"Active","Role":"Admin"}`))
+			_, _ = w.Write([]byte(`{"ID":"envbot@example.com","Name":"Bot","Active":true}`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(iv.Close)
+	t.Cleanup(cwp.Close)
 
 	cfg := validServerConfig(t)
-	cfg.CWPBaseURL = iv.URL + "/api/cwp"
+	cfg.CWPBaseURL = cwp.URL
 	t.Setenv("CWP_CONFIRMER_ONLY", "true")
 
 	srv, err := newServer(cfg)
@@ -108,21 +107,21 @@ func TestNewServer_ConfirmerOnlyEnvOverride(t *testing.T) {
 	require.Equal(t, "envbot@example.com", srv.selfUserID)
 }
 
-func TestNewServer_ConfirmerOnlyResolvesFromIV(t *testing.T) {
-	// Stand up a fake IV that returns an email from GET /api/users/info.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/users/info" {
+func TestNewServer_ConfirmerOnlyResolvesFromUsersMe(t *testing.T) {
+	cwp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/me" {
+			require.Equal(t, "Bearer cwp_test", r.Header.Get("Authorization"))
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"Name":"Bot","Email":"resolved@example.com","Status":"Active","Role":"Admin"}`))
+			_, _ = w.Write([]byte(`{"ID":"Resolved@example.com","Name":"Bot","Active":true}`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(srv.Close)
+	t.Cleanup(cwp.Close)
 
 	cfg := validServerConfig(t)
 	cfg.ConfirmerOnly = true
-	cfg.CWPBaseURL = srv.URL + "/api/cwp"
+	cfg.CWPBaseURL = cwp.URL
 
 	s, err := newServer(cfg)
 	require.NoError(t, err)
@@ -177,6 +176,42 @@ func TestLoadConfig_AcceptsKeyVault(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, SecretsManagerAzure, cfg.SecretManager)
 	require.Equal(t, "https://example.vault.azure.net/", cfg.KeyVaultURL)
+}
+
+func TestLoadConfig_PKCS11(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	body := "" +
+		"pkcs11:\n" +
+		"  library: /usr/lib/softhsm/libsofthsm2.so\n" +
+		"  token_label: approver\n" +
+		"  pin_file: /run/secrets/pkcs11/pin\n" +
+		"  key_label: approver-p256\n"
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+	require.Equal(t, "/usr/lib/softhsm/libsofthsm2.so", cfg.PKCS11.Library)
+	require.Equal(t, "approver-p256", cfg.PKCS11.KeyLabel)
+}
+
+func TestLoadConfig_RejectsIncompletePKCS11(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	require.NoError(t, os.WriteFile(path, []byte("pkcs11:\n  library: /usr/lib/softhsm/libsofthsm2.so\n"), 0o600))
+
+	_, err := loadConfig(path)
+	require.ErrorContains(t, err, "pkcs11.pin")
+}
+
+func TestNewServer_PKCS11WithoutTag(t *testing.T) {
+	cfg := validServerConfig(t)
+	cfg.PKCS11 = PKCS11Config{
+		Library:  "/no/such/libsofthsm2.so",
+		Pin:      "1234",
+		KeyLabel: "approver-p256",
+	}
+
+	_, err := newServer(cfg)
+	require.ErrorContains(t, err, "pkcs11")
 }
 
 func TestLoadConfig_RejectsBadLogLevel(t *testing.T) {
