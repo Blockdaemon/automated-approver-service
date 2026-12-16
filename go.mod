@@ -11,6 +11,7 @@ require (
 	github.com/digital-asset/dazl-client/v8 v8.9.0
 	github.com/go-ozzo/ozzo-validation/v4 v4.4.1
 	github.com/labstack/echo/v5 v5.4.6
+	github.com/miekg/pkcs11 v1.1.2
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/protobuf v1.36.12

@@ -179,6 +179,42 @@ func TestLoadConfig_AcceptsKeyVault(t *testing.T) {
 	require.Equal(t, "https://example.vault.azure.net/", cfg.KeyVaultURL)
 }
 
+func TestLoadConfig_PKCS11(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	body := "" +
+		"pkcs11:\n" +
+		"  library: /usr/lib/softhsm/libsofthsm2.so\n" +
+		"  token_label: approver\n" +
+		"  pin_file: /run/secrets/pkcs11/pin\n" +
+		"  key_label: approver-p256\n"
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	cfg, err := loadConfig(path)
+	require.NoError(t, err)
+	require.Equal(t, "/usr/lib/softhsm/libsofthsm2.so", cfg.PKCS11.Library)
+	require.Equal(t, "approver-p256", cfg.PKCS11.KeyLabel)
+}
+
+func TestLoadConfig_RejectsIncompletePKCS11(t *testing.T) {
+	path := t.TempDir() + "/config.yaml"
+	require.NoError(t, os.WriteFile(path, []byte("pkcs11:\n  library: /usr/lib/softhsm/libsofthsm2.so\n"), 0o600))
+
+	_, err := loadConfig(path)
+	require.ErrorContains(t, err, "pkcs11.pin")
+}
+
+func TestNewServer_PKCS11WithoutTag(t *testing.T) {
+	cfg := validServerConfig(t)
+	cfg.PKCS11 = PKCS11Config{
+		Library:  "/no/such/libsofthsm2.so",
+		Pin:      "1234",
+		KeyLabel: "approver-p256",
+	}
+
+	_, err := newServer(cfg)
+	require.ErrorContains(t, err, "pkcs11")
+}
+
 func TestLoadConfig_RejectsBadLogLevel(t *testing.T) {
 	path := t.TempDir() + "/config.yaml"
 	require.NoError(t, os.WriteFile(path, []byte("log_level: verbose\n"), 0o600))

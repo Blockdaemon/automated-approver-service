@@ -1,4 +1,5 @@
 config.local.yaml
+config.local.hsm.yaml
 .venv
 cdk.out
 .pytest_cache
